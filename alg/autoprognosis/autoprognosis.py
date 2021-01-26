@@ -27,9 +27,11 @@ def init_arg():
         "size of pipeline: 0: auto (selects imputation when missing data is detected)"
         "1: only classifiers, "
         "2: feature processesing + clf, "
-        "3: imputers + feature processors and clf")
+        "3: imputers + feature processors and clf, "
+        "4: imputers + clf")
     parser.add_argument("--dataset")
     parser.add_argument("-i", help='input data in csv format')
+    parser.add_argument("-iValIndex", help='If validation set is given')
     parser.add_argument(
         "--target",
         help='name of response var when using csv as input')
@@ -55,12 +57,12 @@ def init_arg():
         "--it",
         default=20,
         type=int,
-        help='number of iterations')
+        help='number of iterations') 
     parser.add_argument(
         "--ensemble",
         default=1,
         type=int,
-        help='include ensembles when fitting')
+        help='include ensembles when fitting') 
     parser.add_argument("--ensemblesize", default=3, type=int)
     parser.add_argument("--model", help="filename to save model")
     parser.add_argument(
@@ -72,6 +74,24 @@ def init_arg():
         "--acquisitiontype",
         default='LCB',
         help="[LCB, MPI, EI], LCB is prefered but generates warnings")
+    parser.add_argument(
+        "--modelindexes",
+        nargs="*", 
+        type=int,
+        default=[0,1,2,3,15],
+        help="1 Random Forest, 2 Gradient Boosting, 3 XGBoost, 4 Adaboost, 5 Bagging, 6 Bernoulli Naive Bayes, "
+                "7 Gauss Naive Bayes, 8 Multinomial Naive Bayes, 9 Logistic Regression, 10 Perceptron, 11 Decision Trees, "
+                "12 QDA, 13 LDA, 14 KNN, 15 Linear SVM, 16 Neural Network")
+    parser.add_argument(
+        "--num_components",
+        type=int,
+        default=3,
+        help="number of components of the kernel structure")
+    parser.add_argument(
+        "--kernel_freq",
+        type=int,
+        default=10,
+        help="Frequency at which the kernel is updated")
     return parser.parse_args()
 
 
@@ -106,6 +126,9 @@ if __name__ == '__main__':
     fn_report_json = '{}/report.json'.format(odir)
     fn_model = args.model
     acquisition_type = args.acquisitiontype
+    my_model_indexes= args.modelindexes
+    num_components= args.num_components 
+    kernel_freq= args.kernel_freq
 
     sep = args.separator
     verbose = args.verbose
@@ -132,6 +155,7 @@ if __name__ == '__main__':
     nmax_model = args.nstage
     model.nmax_model = nmax_model
     fn_i = args.i
+    fn_i_val_index= args.iValIndex
     label = args.target
     p_miss = args.pmiss
 
@@ -161,6 +185,11 @@ if __name__ == '__main__':
         assert len(features) > 1
         X_ = df[features]
         Y_ = df[label]
+        if fn_i_val_index is not None:
+            X_val_indexes_= pd.read_csv(fn_i_val_index, sep=sep)
+            X_val_indexes_= X_val_indexes_['eid']
+        else:
+            X_val_indexes_=[]
 
     if p_miss:
         X_ = pd.DataFrame(
@@ -205,22 +234,25 @@ if __name__ == '__main__':
     AP_mdl = model.AutoPrognosis_Classifier(
         CV=nCV,
         num_iter=niter,
-        kernel_freq=100,
+        kernel_freq=kernel_freq,
         ensemble=is_ensemble,
         ensemble_size=ensemble_size,
         Gibbs_iter=100,
         burn_in=50,
-        num_components=3,
+        num_components=num_components,
         metric=metric,
-        isnan=True if utilmlab.df_get_num_na(X_) else False,
-        acquisition_type=acquisition_type)
+        is_nan=True if utilmlab.df_get_num_na(X_) else False,
+        my_model_indexes=my_model_indexes,
+        acquisition_type=acquisition_type, 
+        X_val_indexes= X_val_indexes_)
 
     if False:
         logger.info('+ap:evaluate_clf')
         Output, d = model.evaluate_clf(
             X_,
             Y_,
-            AP_mdl,
+            AP_mdl, 
+            X_val_indexes_,
             n_folds=nCV,
             visualize=True)
         logger.info('-ap:evaluate_clf')
@@ -245,7 +277,8 @@ if __name__ == '__main__':
         = model.evaluate_ens(
             X_,
             Y_,
-            AP_mdl,
+            AP_mdl, 
+            X_val_indexes_,
             n_folds=nCV,
             visualize=False)
 

@@ -17,11 +17,6 @@ from sklearn.svm import SVC, LinearSVC
 from sklearn.tree import DecisionTreeClassifier
 from sklearn.linear_model import Perceptron, LogisticRegression
 
-from rpy2.robjects import r
-import rpy2.robjects.numpy2ri
-import rpy2.robjects.packages as rpackages
-rpy2.robjects.numpy2ri.activate()
-
 import warnings
 warnings.filterwarnings("ignore")
 
@@ -78,15 +73,20 @@ class RandomForest(baseClassifier):
     
     def __init__(self,
                  n_estimators=100,
-                 criterion='gini'):
+                 criterion='gini',
+                 min_samples_leaf=5,
+                 max_features=0.5):
         
         super().__init__()
    
         self.n_estimators  = n_estimators
         self.criterion     = criterion
+        self.min_samples_leaf= min_samples_leaf
+        self.max_features  = max_features
         self.name          = 'Random Forest'
         self.is_pred_proba = True
-        self.model         = RandomForestClassifier(n_estimators=self.n_estimators,criterion=self.criterion)
+        self.model         = RandomForestClassifier(n_estimators=self.n_estimators,criterion=self.criterion,
+         min_samples_leaf= self.min_samples_leaf, max_features=self.max_features)
         
         self.explained     = "*Random forests or random decision forests are an ensemble learning method for classification, regression and other tasks, that operate by constructing a multitude of decision trees at training time and outputting the class that is the mode of the classes (classification) or mean prediction (regression) of the individual trees.*"
         self.image_name    = "RanForest.png"
@@ -96,12 +96,16 @@ class RandomForest(baseClassifier):
         # ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
         # ((n_estimators)) : integer, positive, default: 100
         # ((criterion))    : “gini” | “entropy” 
+        # ((min_samples_leaf)) : integer, positive, default: 5
+        # ((max_features))    :  “log2” |"sqrt" | 0.8 | 0.5 |None
         # ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
     
     def get_hyperparameter_space(self):
         
-        hyp_   = [{'name': 'RandomForest.ntrees', 'type': 'discrete', 'domain': tuple(range(10,1000)),'dimensionality': 1},
-                  {'name': 'RandomForest.criterion', 'type': 'categorical', 'domain': (0,1),'dimensionality': 1}]
+        hyp_   = [{'name': 'RandomForest.ntrees', 'type': 'discrete', 'domain': (10, 15, 20, 30, 40, 50, 75, 100, 150, 200, 300,),'dimensionality': 1},
+                  {'name': 'RandomForest.criterion', 'type': 'categorical', 'domain': (0,1),'dimensionality': 1},
+                  {'name': 'RandomForest.min_samples_leaf', 'type': 'discrete', 'domain': (1,3,5,10,15,20,25,30,50,100),'dimensionality': 1},
+                  {'name': 'RandomForest.max_features', 'type': 'categorical', 'domain': (0,1,2,3,4),'dimensionality': 1}]
 
         return hyp_   
         
@@ -147,7 +151,7 @@ class GradientBoosting(baseClassifier):
     
     def get_hyperparameter_space(self):
         
-        hyp_ = [{'name': 'GradientBoosting.n_estimators', 'type': 'discrete', 'domain': tuple(range(10,500)),'dimensionality': 1},
+        hyp_ = [{'name': 'GradientBoosting.n_estimators', 'type': 'discrete', 'domain': (10, 15, 20, 30, 40, 50, 75, 100, 150, 200, 300, 400, 500),'dimensionality': 1},
                 {'name': 'GradientBoosting.max_depth', 'type': 'discrete', 'domain': tuple(range(1,10)),'dimensionality': 1},
                 {'name': 'GradientBoosting.learning_rate', 'type': 'continuous', 'domain': (0.005,0.5),'dimensionality': 1}]
         return hyp_   
@@ -168,17 +172,30 @@ class XGboost(baseClassifier):
     def __init__(self,
                  n_estimators=100,
                  learning_rate=0.1,
-                 max_depth=6):
+                 max_depth=6,
+                 min_child_weight=1,
+                 gamma= 0,
+                 subsample=1,
+                 colsample_bytree=1):
         
         super().__init__()
    
         self.n_estimators  = n_estimators
         self.learning_rate = learning_rate
         self.max_depth     = max_depth
+        self.min_child_weight= min_child_weight
+        self.gamma         = gamma
+        self.subsample     = subsample
+        self.colsample_bytree= colsample_bytree
         self.name          = 'XGBoost'
         self.is_pred_proba = True
         self.model         = XGBClassifier(n_estimators=self.n_estimators,
-                                           learning_rate=self.learning_rate,max_depth=self.max_depth)
+                                           learning_rate=self.learning_rate,
+                                           max_depth=self.max_depth,
+                                           min_child_weight= self.min_child_weight,
+                                           gamma= self.gamma,
+                                           subsample= self.subsample,
+                                           colsample_bytree= self.colsample_bytree)
         
         self.explained     = "*GBoost is an open-source software library which provides the gradient boosting framework for C++, Java, Python, R, and Julia.*"
         self.image_name    = "XGBoost.png"
@@ -192,9 +209,13 @@ class XGboost(baseClassifier):
     
     def get_hyperparameter_space(self):
         
-        hyp_ = [{'name': 'XGboost.n_estimators', 'type': 'discrete', 'domain': tuple(range(10,500)),'dimensionality': 1},
+        hyp_ = [{'name': 'XGboost.n_estimators', 'type': 'discrete', 'domain': (10, 15, 20, 30, 40, 50, 75, 100, 150, 200, 300, 400, 500),'dimensionality': 1},
                 {'name': 'XGboost.max_depth', 'type': 'discrete', 'domain': tuple(range(1,10)),'dimensionality': 1},
-                {'name': 'XGboost.learning_rate', 'type': 'continuous', 'domain': (0.005,0.5),'dimensionality': 1}]
+                {'name': 'XGboost.min_child_weight', 'type': 'continuous', 'domain': (0.5,2),'dimensionality': 1},
+                {'name': 'XGboost.learning_rate', 'type': 'continuous', 'domain': (0.005,0.5),'dimensionality': 1},
+                {'name': 'XGboost.gamma', 'type': 'continuous', 'domain': (0,10),'dimensionality': 1},
+                {'name': 'XGboost.subsample', 'type': 'continuous', 'domain': (0.5,1),'dimensionality': 1},
+                {'name': 'XGboost.colsample_bytree', 'type': 'continuous', 'domain': (0.5,1),'dimensionality': 1}]
         return hyp_   
         
     def get_properties(self):
@@ -234,7 +255,7 @@ class Adaboost(baseClassifier):
     
     def get_hyperparameter_space(self):
         
-        hyp_ = [{'name': 'Adaboost.n_estimators', 'type': 'discrete', 'domain': tuple(range(10,5000)),'dimensionality': 1},
+        hyp_ = [{'name': 'Adaboost.n_estimators', 'type': 'discrete', 'domain': (10, 15, 20, 30, 40, 50, 75, 100, 150, 200, 300, 400, 500, 600, 700, 800, 900, 1000, 2000, 3000, 4000, 5000),'dimensionality': 1},
                 {'name': 'Adaboost.learning_rate', 'type': 'continuous', 'domain': (0.005,5),'dimensionality': 1}]
         return hyp_
     
@@ -285,7 +306,7 @@ class Bagging(baseClassifier):
     
     def get_hyperparameter_space(self):
         
-        hyp_ = [{'name': 'Bagging.n_estimators', 'type': 'discrete', 'domain': tuple(range(10,5000)),'dimensionality': 1},
+        hyp_ = [{'name': 'Bagging.n_estimators', 'type': 'discrete', 'domain': (10, 15, 20, 30, 40, 50, 75, 100, 150, 200, 300, 400, 500, 600, 700, 800, 900, 1000, 2000, 3000, 4000, 5000),'dimensionality': 1},
                 # {'name': 'Bagging.max_samples', 'type': 'continuous', 'domain': (0.005,1),'dimensionality': 1},
                 {'name': 'Bagging.max_samples', 'type': 'continuous', 'domain': (0.01,1),'dimensionality': 1},
                 {'name': 'Bagging.max_features', 'type': 'continuous', 'domain': (0.005,1),'dimensionality': 1},
@@ -438,7 +459,7 @@ class LogisticReg(baseClassifier):
         
         hyp_ = [{'name': 'LogisticRegression.C', 'type': 'continuous', 'domain': (0.005,10),'dimensionality': 1},
                 {'name': 'LogisticRegression.solver', 'type': 'categorical', 'domain': (0,1,2,3,4),'dimensionality': 1},
-                {'name': 'LogisticRegression.max_iter', 'type': 'discrete', 'domain': (0,500),'dimensionality': 1}]
+                {'name': 'LogisticRegression.max_iter', 'type': 'discrete', 'domain': (0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 15, 20, 30, 40, 50, 75, 100, 150, 200, 300, 400, 500),'dimensionality': 1}]
         
         return hyp_ 
 

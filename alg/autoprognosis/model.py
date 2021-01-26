@@ -1,3 +1,4 @@
+import pandas as pd
 import numpy as np
 from sklearn.model_selection import StratifiedKFold
 from pivottablejs import pivot_ui
@@ -9,8 +10,7 @@ import logging
 import copy
 import time
 from tqdm import tnrange
-from models.imputers import missForest, matrix_completion, mean, median
-from models.imputers import most_frequent
+from models.imputers import mean, median, most_frequent, iterative_bayesian_ridge, iterative_decision_tree, iterative_extra_trees, iterative_k_neighbors
 from models.classifiers import RandomForest, RandomForestClassifier
 from models.classifiers import GradientBoosting, GradientBoostingClassifier
 from models.classifiers import XGboost, Adaboost, Bagging, BernNaiveBayes
@@ -121,13 +121,15 @@ class AutoPrognosis_Classifier:
             num_iter=100,
             kernel_freq=10,
             ensemble=True,
-            ensemble_size=10,
-            Gibbs_iter=100,
-            burn_in=50,
-            num_components=3,
-            is_nan=True,
+            ensemble_size=3, 
+            Gibbs_iter=100, # each time the kernel is being updated, something loops this many times!!  #?????????
+            burn_in=50, # Maybe it is the maximum number of parameters in a cluster(or component)
+            num_components=3, # looks like it is the number of clusters that are optimised independently
+            is_nan=True, 
             metric='aucroc',
             acquisition_type='LCB',
+            my_model_indexes= [0,1,2,3,15], # using this the user can select the classifiers that they are interested in trying
+            X_val_indexes=[],
             **kwargs):
 
         eva.set_metric(metric)
@@ -137,6 +139,7 @@ class AutoPrognosis_Classifier:
         self.num_iter       = num_iter
         self.x_opt          = 0
         self.CV             = CV
+        self.X_val_indexes  = X_val_indexes
         
         self.Gibbs_iter     = Gibbs_iter
         self.burn_in        = burn_in
@@ -144,34 +147,55 @@ class AutoPrognosis_Classifier:
         self.kernel_freq    = kernel_freq 
         self.ensemble_size  = ensemble_size
         self.ensemble       = ensemble
-
+        
         self.model_         = []
         self.models_        = []
         self.scores_        = []
         
-        self.model_names    = ['Random Forest', 'Gradient Boosting', 'XGBoost', 'Adaboost', 'Bagging', 'Bernoulli Naive Bayes',
+        self.my_model_indexes= my_model_indexes 
+        self.model_names_original    = ['Random Forest', 'Gradient Boosting', 'XGBoost', 'Adaboost', 'Bagging', 'Bernoulli Naive Bayes',
                                'Gauss Naive Bayes', 'Multinomial Naive Bayes', 'Logistic Regression','Perceptron',
-                               'Decision Trees','QDA','LDA','KNN','Linear SVM', 'Neural Network']
+                               'Decision Trees','QDA','LDA','KNN','Linear SVM', 'Neural Network'] 
+
+        self.model_names    = [self.model_names_original[i] for i in self.my_model_indexes] 
         
         
         self.initialize_hyperparameter_map()
         self.name = 'autoprognosis_clf'
         self.exe_start_time = time.time()
         
-    def initialize_hyperparameter_map(self):
-        self.modind         = [0,1,2,3,4,5,7,8,9,10,13,14,15] # indexes of models with hyperparam
-        self.noHyp          = [6,11,12]                       # indexes of models without hyperparam
-        self.hypMAP         = [[1,2],[3,4,5],[6,7,8],[9,10],[11,12,13,14],[15],[],[16],
-                               [17,18,19],[20,21],[22],[],[],[23,24,25,26],[27],[28,29,30,31]]
+    def initialize_hyperparameter_map(self): 
+        self.model_parameter_number= [4,3,7,2,4,1,0,1,3,2,1,0,0,4,1,4] # this is for all 16 models.
+        #modind and noHyp and hupMAP will work with internal indexes, that is 0 to 4, if only 4 classifies are to be studied
+        #0 to 15 is only used in my_model_indexes, that comes from the user, and is used in the constructor, 
+        # and in get_model. We translate mdl_index there before use.
+        param_count=1
+        model_count=0
+        self.modind=[]
+        self.noHyp=[]
+        self.hypMAP=[]
+        for i in self.my_model_indexes:
+            if True: #self.model_parameter_number[i]>0: noHyp can now be removed, as I am adding all the models to modind. 
+                #Those with no parameter will have an empty list in hypMap
+                self.modind.append(model_count)
+                self.hypMAP.append(list(range(param_count, param_count+self.model_parameter_number[i])))
+                param_count+=self.model_parameter_number[i]
+            else: 
+                self.noHyp.append(model_count)
+            model_count+=1
+        self.set_base_models()
         
     def get_model(self,dom_,comp_no,comp_map,x_next):
         
         imputers_ = [
             [],
-            [missForest()],
             [mean()],
             [median()],
-            [most_frequent()]
+            [most_frequent()], 
+            [iterative_bayesian_ridge()],
+            [iterative_decision_tree()],
+            [iterative_extra_trees()],
+            [iterative_k_neighbors()]
         ]
         
         preprocessors_= [
@@ -183,7 +207,7 @@ class AutoPrognosis_Classifier:
 
         if get_xtr_arg() < 1:
 
-            imputers_.append([matrix_completion()])
+            #imputers_.append([matrix_completion()])
             
             # WA: bagging with base estimator cannot handle negative values
             preprocessors_.append([Scaler()])
@@ -191,11 +215,10 @@ class AutoPrognosis_Classifier:
             preprocessors_.append([GaussianTransform()])
             preprocessors_.append([FeatureNormalizer()])
 
-            
         select_imp = np.random.randint(
             1 if self.is_nan else 0,
-            len(imputers_)-1)
-        select_pre = np.random.randint(0, len(preprocessors_)-1)        
+            len(imputers_)) 
+        select_pre = np.random.randint(0, len(preprocessors_))       
         
         # Create hyper-parameter dictionary
         #----------------------------------
@@ -210,19 +233,22 @@ class AutoPrognosis_Classifier:
         nnsolvers = ['lbfgs','sgd','adam']
         nnactiv   = ['identity','logistic','tanh','relu']
         crit_     = ['gini','entropy']
+        max_feature_= ['log2', 'sqrt', 0.5, 0.8, None]
         
         # Unpack model names
         #----------------------------------            
         domain_list = [dom_[k]['name'] for k in range(len(dom_))]
         pivot_ = domain_list.index('classifier')
         mdl_index = comp_map[comp_no][int(x_next[pivot_])]
-
+        mdl_index= self.my_model_indexes[mdl_index]
         # Create a list of model instantiations
         #--------------------------------------
         if mdl_index==0:
     
             model = RandomForest(n_estimators=int(x_next[domain_list.index('RandomForest.ntrees')]),
-                                 criterion=crit_[int(x_next[domain_list.index('RandomForest.criterion')])])
+                                 criterion=crit_[int(x_next[domain_list.index('RandomForest.criterion')])],
+                                 min_samples_leaf=int(x_next[domain_list.index('RandomForest.min_samples_leaf')]),
+                                 max_features=max_feature_[int(x_next[domain_list.index('RandomForest.max_features')])])
         
         elif mdl_index==1:
             
@@ -234,7 +260,11 @@ class AutoPrognosis_Classifier:
             
             model = XGboost(n_estimators=int(x_next[domain_list.index('XGboost.n_estimators')]),       
                             learning_rate=x_next[domain_list.index('XGboost.learning_rate')],
-                            max_depth=int(x_next[domain_list.index('XGboost.max_depth')]))
+                            max_depth=int(x_next[domain_list.index('XGboost.max_depth')]),
+                            min_child_weight= x_next[domain_list.index('XGboost.min_child_weight')],
+                            gamma= x_next[domain_list.index('XGboost.gamma')],
+                            subsample= x_next[domain_list.index('XGboost.subsample')],
+                            colsample_bytree= x_next[domain_list.index('XGboost.colsample_bytree')])
             
         elif mdl_index==3:
             
@@ -303,32 +333,75 @@ class AutoPrognosis_Classifier:
         
         model_list_base = imputers_[select_imp] + preprocessors_[select_pre] + [model]
 
-        if nmax_model:
-            model_list = model_list_base[-nmax_model:]
-        else:
-            # auto
+        if (nmax_model==4):
             model_list = list()
             if self.is_nan:
                 model_list.append(model_list_base[0]) # add imputer
+            model_list.append(model_list_base[-1]) # add clf
+        elif nmax_model: 
+            # 1, 2, or 3
+            model_list = model_list_base[-nmax_model:]
+        else:
+            # 0 which is auto
+            model_list = list()
+            if self.is_nan:
+                model_list.append(model_list_base[0]) # add imputer
+            if (mdl_index not in [0,1,2,10]):
+                model_list.append(model_list_base[1]) # add preprocessor
             model_list.append(model_list_base[-1]) # add clf
             
         model = basePipeline(model_list=model_list)
         return model
     
-    
+    def set_base_models(self):
+        # Define domains for classifier sets
+        self.base_models_=[]
+        for mdl_index in self.my_model_indexes:
+            if mdl_index==0:
+                self.base_models_.append(RandomForest())
+            elif mdl_index==1:
+                self.base_models_.append(GradientBoosting())
+            elif mdl_index==2:
+                self.base_models_.append(XGboost())
+            elif mdl_index==3:
+                self.base_models_.append(Adaboost())
+            elif mdl_index==4:
+                self.base_models_.append(Bagging())
+            elif mdl_index==5:
+                self.base_models_.append(BernNaiveBayes())
+            elif mdl_index==6:
+                self.base_models_.append(GaussNaiveBayes())
+            elif mdl_index==7:
+                self.base_models_.append(MultinomialNaiveBayes())
+            elif mdl_index==8:
+                self.base_models_.append(LogisticReg())
+            elif mdl_index==9:
+                self.base_models_.append(Percept())
+            elif mdl_index==10:
+                self.base_models_.append(DecisionTrees())
+            elif mdl_index==11:
+                self.base_models_.append(QDA_())
+            elif mdl_index==12:
+                self.base_models_.append(LDA_())
+            elif mdl_index==13:
+                self.base_models_.append(KNN())
+            elif mdl_index==14:
+                self.base_models_.append(LinearSVM())
+            elif mdl_index==15:
+                self.base_models_.append(NeuralNet())
+       
+
+
     def get_opt_domain(self):
 
         assert 0
         
         # Define domains for classifier sets
-        base_models_ = [RandomForest(),GradientBoosting(),XGboost(),Adaboost(),Bagging(),BernNaiveBayes(),
-                        GaussNaiveBayes(),MultinomialNaiveBayes(),LogisticReg(),Percept(),DecisionTrees(),
-                        QDA_(),LDA_(),KNN(),LinearSVM(),NeuralNet()]
         
         domain_      = [{'name': 'classifier', 'type': 'categorical', 
-                         'domain': (0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15),'dimensionality': 1}]
+                         'domain': tuple(range(0,len(self.my_model_indexes))),'dimensionality': 1}]
         
-        for bmodel_ in base_models_:
+        for bmodel_ in self.base_models_:
             domain_  = domain_ + bmodel_.get_hyperparameter_space()
 
         dim_         = len(domain_)
@@ -336,33 +409,48 @@ class AutoPrognosis_Classifier:
         return domain_, dim_
     
     
-    def evaluate_CV_objective(self, X_in, Y_in, modraw_):
+    def evaluate_CV_objective(self, X_in, Y_in, modraw_, X_original=None, Y_original=None):
         
         mod_back = modraw_
 
         #mod_back.fit(X_in, Y_in)
 
-        rval_eva = evaluate_clf(X_in.copy(), Y_in.copy(), copy.deepcopy(modraw_), n_folds = self.CV)
+        rval_eva = evaluate_clf(X_in.copy(), Y_in.copy(), copy.deepcopy(modraw_),  self.X_val_indexes, n_folds = self.CV, X_original=X_original
+                        , Y_original= Y_original)
         logger.info('CV_objective:{}'.format(rval_eva))
         f = -1*rval_eva[0][0]
         return f, mod_back, rval_eva[1]
   
     #----------------------
     
-    def load_initial_model(self):
-        # [RF 0 (1,2),GBM 1 (3,4,5),XGB 2 (6,7,8),Ada 3 (9,10),Bag 4 (11,12,13,14), BNB 5 (15), 
-        # GNB 6 [], MNB 7 (16), LR 8 (17,18,19), Perc 9 (20,21), DT 10 (22), QDA_ 11 (),
-        # LDA_ 12 (), KNN 13 (23,24,25,26), LSVM 14 (27), NN 15 (28,29,30,31)]
+    def load_initial_model(self): # unlike the previous code for this function, init_assigns here is set to initial assign of 
+        # models to clusters, rather than parameters to clusters. internal_clusters_size is the smallest cluster size, and all num_cluster-1 first 
+        # clusters will have this size. Then the parameters will be initialized according to this assignment. 
+        # For each parameter cluster, the first item is the number of classifiers-1 in that cluster. Then the parameters follow.
+        # I guess num_components is the same as num_clusters, so I replaced them all with num_components
+
+        internal_cluster_size= int(len(self.base_models_)/self.num_components)
+        init_assigns = [[0 for k in range(self.num_components)] for i in range(len(self.base_models_))]
         
-        init_assigns = [[1,0,0],[1,0,0],[1,0,0],[1,0,0],[1,0,0],[1,0,0],[1,0,0],[1,0,0],
-                        [0,1,0],[0,1,0],[0,1,0],[0,1,0],[0,1,0],[0,1,0],[0,1,0],[0,1,0],
-                        [0,0,1],[0,0,1],[0,0,1],[0,0,1],[0,0,1],[0,0,1],[0,0,1],[0,0,1],[0,0,1],[0,0,1],[0,0,1],
-                        [0,1,0],[0,1,0],[0,1,0],[0,1,0]]
-        
-        X_inits      = [np.array([[1,100,6,0.1,100,6,0.1,100,0,2,100,0,0]]),
-                        np.array([[0,1,1,100,1,1,0,100,1]]),
-                        np.array([[0,1,0,0,0,30,0,1,0,1,0,100]])]
-        
+        for i in range(len(self.base_models_)):
+            for j in range(self.num_components):
+                if(internal_cluster_size*j<=i and ((j==(self.num_components-1)) or (i<internal_cluster_size*(j+1)))):
+                    init_assigns[i][j]=1
+
+        X_inits= [[internal_cluster_size-1] for i in range(self.num_components-1)]     
+        X_inits.append([len(self.base_models_)- (self.num_components-1)*internal_cluster_size -1])
+
+        for model in range(len(self.base_models_)-1, -1, -1):
+            cluster_number= np.argmax(init_assigns[model])
+            for space in self.base_models_[model].get_hyperparameter_space():
+                if(space['type']=='discrete' or space['type']=='categorical'):
+                    index_median= int(len(space['domain'])/3)
+                    X_inits[cluster_number].append(space['domain'][index_median])
+                else:
+                    first_value= space['domain'][0]
+                    last_value= space['domain'][len(space['domain'])-1]
+                    X_inits[cluster_number].append((first_value+(last_value- first_value)/3))
+        X_inits= [np.array([X_inits[i]]) for i in range(len(X_inits))]
         return X_inits, init_assigns  
     
     def BO_(self,domains_,X_step,Y_step):
@@ -419,19 +507,20 @@ class AutoPrognosis_Classifier:
         
         return x_next, GP_
     
-    def fit(self, X, Y):
+    def fit(self, X, Y, X_original=None, Y_original=None):
 
         # -------------------------------------------
         # Initial decomposition and hyper-parameters
         # -------------------------------------------
         X_inits, self._assigns          = self.load_initial_model()
-        domains_, dummy_, self.compons_ = get_clustered_domains(self.modind,self.hypMAP,self.noHyp,self._assigns)
+        domains_, dummy_, self.compons_ = get_clustered_domains(self.modind,self.hypMAP,self.noHyp,self._assigns, self.base_models_,  self.num_components, 0)
         self.domains_                   = domains_
 
         # -------------------------------------------
         # Obtain initial BO objective
         # -------------------------------------------
-        Y_inits      = [np.array([self.evaluate_CV_objective(X.copy(), Y.copy(), self.get_model(domains_[k],k,self.compons_,X_inits[k][0]))[0]]).reshape((1,1)) for k in range(len(X_inits))] 
+        Y_inits      = [np.array([self.evaluate_CV_objective(X.copy(), Y.copy(), self.get_model(
+                                                                domains_[k],k,self.compons_,X_inits[k][0]), X_original, Y_original)[0]]).reshape((1,1)) for k in range(len(X_inits))] 
         
         X_step       = X_inits
         Y_step       = Y_inits
@@ -460,7 +549,7 @@ class AutoPrognosis_Classifier:
                 self.models_.append(self.get_model(self.domains_[u],u,self.compons_,x_next[u]))
                 rval_model = self.get_model(self.domains_[u],u,self.compons_,x_next[u])
 
-                y_next_, modb_, eva_prp = self.evaluate_CV_objective(X.copy(), Y.copy(), rval_model)
+                y_next_, modb_, eva_prp = self.evaluate_CV_objective(X.copy(), Y.copy(), rval_model, X_original=X_original, Y_original=Y_original)
 
                 eva_prp['iter'] = current_iter
                 eva_prp['component_idx'] = u
@@ -497,7 +586,7 @@ class AutoPrognosis_Classifier:
                 Decomposed_kern, Gposter_                         = self.Kernel_decomposition([self.X_merged], [self.Y_merged], [self.merged_domain_])            
                 self.Gposter_                                     = Gposter_
                 self.kernel_merged_domain_                        = self.merged_domain_
-                self.domains_ , dummy_dims, self.compons_         = get_clustered_domains(self.modind, self.hypMAP, self.noHyp, Gposter_)
+                self.domains_ , dummy_dims, self.compons_         = get_clustered_domains(self.modind, self.hypMAP, self.noHyp, Gposter_, self.base_models_, self.num_components, 1)
                 X_step, Y_step                                    = split_domain(self.domains_, self.merged_domain_, self.compons_, self.X_merged, self.Y_merged)
                 self.X_step  = X_step
                 self.Y_step  = Y_step
@@ -907,11 +996,10 @@ def get_ensemble_constraints(ens_size):
     return ens_constraints
     
 
-def evaluate_clf(X, Y, model_input, n_folds, visualize=False):
+def evaluate_clf(X, Y, model_input, X_val_indexes, n_folds, visualize=False, X_original=None, Y_original=None):
 
-    metric_      = np.zeros(n_folds)
+    metric_      = np.zeros(max(n_folds, 1))
     indx         = 0
-    skf          = StratifiedKFold(n_splits=n_folds)
     
     score_roc_lst = list()
     score_prc_lst = list()
@@ -921,7 +1009,15 @@ def evaluate_clf(X, Y, model_input, n_folds, visualize=False):
     if hasattr(model_input, 'get_is_pred_proba'):
         is_pred_proba = model_input.get_is_pred_proba()
 
-    for train_index, test_index in skf.split(X, Y):
+    if(n_folds==0):
+        X= X_original
+        Y=Y_original
+        train_eids= np.setdiff1d(X['eid'], X_val_indexes)
+        datasets= [(X[X['eid'].isin(train_eids)].index, X[X['eid'].isin(X_val_indexes)].index)]
+    else:
+        skf = StratifiedKFold(n_splits=n_folds)
+        datasets= skf.split(X, Y)
+    for train_index, test_index in datasets:
 
         X_train  = X.loc[X.index[train_index]].copy()
         Y_train  = Y.loc[Y.index[train_index]].copy()
@@ -1006,17 +1102,16 @@ def evaluate_clf(X, Y, model_input, n_folds, visualize=False):
     return Output, eva_prop
 
 
-def evaluate_ens(X, Y, model_input, n_folds, visualize=False):
+def evaluate_ens(X, Y, model_input, X_val_indexes, n_folds, visualize=False):
     
     logger.info('+evaluate_ens shape x:{} y:{}'.format(X.shape, Y.shape))
     logger.info('nan x:{} {}'.format(
-        sum(np.ravel(np.isnan(X))),
-        sum(np.ravel(np.isnan(X)))/len(np.ravel(X))))
+        sum(np.ravel(pd.isnull(X))), 
+        sum(np.ravel(pd.isnull(X)))/len(np.ravel(X)))) 
 
-    metric_      = np.zeros(n_folds)
-    metric_ens   = np.zeros(n_folds)
+    metric_      = np.zeros(max(n_folds, 1))
+    metric_ens   = np.zeros(max(n_folds, 1))
     indx         = 0
-    skf          = StratifiedKFold(n_splits=n_folds)
     start_fold   = 0
 
     score_d = dict()
@@ -1028,8 +1123,16 @@ def evaluate_ens(X, Y, model_input, n_folds, visualize=False):
     score_d['clf']['prc_lst'] = list()
     score_d['clf_ens']['prc_lst'] = list()
     eva_prop_lst = []
-    for train_index, test_index in skf.split(X, Y):
 
+
+    if(n_folds==0):
+        train_eids= np.setdiff1d(X['eid'], X_val_indexes)
+        datasets= [(X[X['eid'].isin(train_eids)].index, X[X['eid'].isin(X_val_indexes)].index)]
+    else:
+        skf = StratifiedKFold(n_splits=n_folds)
+        datasets= skf.split(X, Y)
+
+    for train_index, test_index in datasets:
         X_train  = X.loc[X.index[train_index]]
         Y_train  = Y.loc[Y.index[train_index]]
         X_test   = X.loc[X.index[test_index]]
@@ -1039,7 +1142,7 @@ def evaluate_ens(X, Y, model_input, n_folds, visualize=False):
 
             model = copy.deepcopy(model_input)  # start with the initial model
 
-            eva_prop = model.fit(X_train, Y_train)
+            eva_prop = model.fit(X_train, Y_train, X, Y)
             eva_prop_lst.append(eva_prop)
 
             preds             = model.predict(X_test)[0]
@@ -1110,15 +1213,17 @@ def get_GPy_logLikelhood(dataX,dataY,Kernel_in):
 
 # In[144]:
 
-def get_clustered_domains(modind,hypMAP,noHyp,assigns):
+def get_clustered_domains(modind,hypMAP,noHyp,assigns, base_models_, num_clusters, for_update_kernel):
         
     # Define domains for classifier sets
     #[RF 0 (1,2),GBM 1 (3,4,5),XGB 2 (6,7,8),Ada 3 (9,10),Bag 4 (11,12,13,14), BNB 5 (15), 
     # GNB 6 [], MNB 7 (16), LR 8 (17,18,19), Perc 9 (20,21), DT 10 (22), QDA_ 11 (),
     # LDA_ 12 (), KNN 13 (23,24,25,26), LSVM 14 (27), NN 15 (28,29,30,31)]
     
-    GibbScores_  = [np.mean(np.array([assigns[hypMAP[modind[m]][k]-1] for k in range(len(hypMAP[modind[m]]))]),axis=0) for m in range(len(modind))]
-    num_clusters = len(assigns[0])
+    if(for_update_kernel):
+        GibbScores_  = [np.mean(np.array([assigns[hypMAP[m][k]-1] for k in range(len(hypMAP[m]))]),axis=0) for m in range(len(modind))]
+    else:
+        GibbScores_  = assigns
     chunk_size   = int(np.floor(len(modind)/num_clusters))
     
     model_indxs  = [[]]*num_clusters
@@ -1143,11 +1248,7 @@ def get_clustered_domains(modind,hypMAP,noHyp,assigns):
             
     model_indexes     = [[modind[model_indxs[nn][kk]] for kk in range(len(model_indxs[nn]))] for nn in range(len(model_indxs))]       
     model_indexes[-1] = model_indexes[-1] + noHyp
-    
-    base_models_      = [RandomForest(),GradientBoosting(),XGboost(),Adaboost(),Bagging(),BernNaiveBayes(),
-                         GaussNaiveBayes(),MultinomialNaiveBayes(),LogisticReg(),Percept(),DecisionTrees(),
-                         QDA_(),LDA_(),KNN(),LinearSVM(),NeuralNet()]
-    
+     
     component_maps     = [model_indexes[k] for k in range(num_clusters)]
     domains_           = [[{'name': 'classifier', 'type': 'categorical', 'domain': tuple(range(len(model_indexes[k]))),'dimensionality': 1}] for k in range(num_clusters)]
             
