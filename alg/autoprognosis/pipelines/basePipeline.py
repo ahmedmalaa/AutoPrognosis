@@ -8,7 +8,7 @@ import warnings
 import time
 import logging
 import numpy as np
-warnings.filterwarnings("ignore")
+
 
 logger = logging.getLogger()
 
@@ -61,19 +61,10 @@ class basePipeline:
     
     def CHECK_VALIDITY(self, pipeline):
         
-        self.VALIDITY_FLAG = True
-        mandatory_stages   = ['classifier']
-        
-        stage_unique       = len(np.unique(np.array(self.pipeline_stages))) < len(self.pipeline_stages)
-        mandatory_stage    = True
-        
-        if not (stage_unique and mandatory_stage):
-            
-            self.VALIDITY_FLAG = False
-    
+        stages = self.pipeline_stages
+        self.VALIDITY_FLAG = bool(stages and stages[-1] == "classifier"
+                                  and len(set(stages)) == len(stages))
         return self.VALIDITY_FLAG
-    
-
     def fit(self, X, Y, **kwargs):
         
         """
@@ -107,7 +98,7 @@ class basePipeline:
 
             if hasattr(self.model_list[u], 'fit_transform'): # This should be just a transform
 
-                X_temp = np.array(self.model_list[u].fit_transform(X_temp)).copy()
+                X_temp = np.array(self.model_list[u].fit_transform(X_temp, Y) if getattr(self.model_list[u], "takes_label", False) else self.model_list[u].fit_transform(X_temp)).copy()
 
             else:
 
@@ -143,7 +134,7 @@ class basePipeline:
             
             if hasattr(self.model_list[u], 'fit_transform'):
 
-                X_temp = self.model_list[u].fit_transform(X_temp)
+                X_temp = self.model_list[u].transform(X_temp)
             
             else:
  

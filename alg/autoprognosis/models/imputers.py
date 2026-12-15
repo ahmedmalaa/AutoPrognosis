@@ -1,429 +1,252 @@
-
-# Copyright (c) 2019, Ahmed M. Alaa
-# Licensed under the BSD 3-clause license (see LICENSE.txt)
-
-from __future__ import absolute_import, division, print_function
+"""IMoved the R backend lives in legacy_imputers (to avoid calling R wrappers)"""
 
 import numpy as np
-
-from sklearn import preprocessing
-
-from rpy2.robjects import r
-import rpy2.robjects.numpy2ri
-import rpy2.robjects.packages as rpackages
-rpy2.robjects.numpy2ri.activate()
-
-import warnings
-warnings.filterwarnings("ignore")
+from sklearn.base import BaseEstimator, TransformerMixin
+from sklearn.ensemble import RandomForestClassifier, RandomForestRegressor
+from sklearn.experimental import enable_iterative_imputer  # noqa: F401
+from sklearn.impute import IterativeImputer, SimpleImputer
 
 
-class baseImputer:
-    """
-    Base class for constructing an imputation method on the pipeline. Default imputer is the mean imputation strategy.
-    Includes R wrappers for various imputation methods.
+def _arrays(X):
+    X = np.asarray(X, dtype=float)
+    return X, np.isnan(X)
+
+
+class EM(TransformerMixin, BaseEstimator):
     
-    Available imputers:
-    ------------------
-    sk-learn: mean, median and most frequent imputation strategies.
-    R wrappers: MICE, bootstrapped EMB (from AMELIA package), missForest, matrix completion.
-    
-    Attributes:
-    ----------
-    _hyperparameters: a dictionary of hyperparameters for the class instance along with their current values.
-    _mode: the selected imputation algorithm for this class instance.
-    model: imputation model object.
-    
-    Methods:
-    -------
-    fit: a method for imputing missing data using the selected algorithm and hyperparameters
-    
-    """
+    def __init__(self, max_iter=20):
+        self.max_iter = max_iter
 
-    def __init__(self,**kwargs):
-        """
-        Class constructor. 
-        Initialize an Imputer object. 
-    
-        :_mode: imputation algorithm (options: 'mean', 'median', 'most_frequent', 'missForest', 'MICE', 'EMB', 'matrix_completion')
-        :_hyperparameters: hyper-parameter setting for the imputer 
-        
-        """ 
-        self._model_list       = ['mean', 'median', 'most_frequent', 'missForest', 'MICE', 'EMB', 'matrix_completion']
-        self._hyperparameters  = {} 
-        self._mode             = 'mean' 
-        self.MI                = False   # multiple-imputation flag, default is FALSE
-        self.package_dict      = {'missForest': 'missForest', 'MICE': 'mice',
-                                  'EMB': 'Amelia', 'matrix_completion': 'softImpute'}
-        self.kwargs            = kwargs
+    def _expect(self, X, mask):
+        completed = X.copy()
+        extra = np.zeros_like(self.cov_)
+        for missing, rows in self.patterns(mask):
+            observed = ~missing
+            cross = self.cov_[np.ix_(missing, observed)]
+            slope = np.linalg.solve(self.cov_[np.ix_(observed, observed)], cross.T)
+            completed[np.ix_(rows, missing)] = (
+                self.mean_[missing] + (X[np.ix_(rows, observed)] - self.mean_[observed]) @ slope
+            )
+            extra[np.ix_(missing, missing)] += rows.sum() * (
+                self.cov_[np.ix_(missing, missing)] - cross @ slope
+            )
+        return completed, extra
 
-        self.is_init_r_system = False
-        
-        # Set defaults and catch exceptions
-        self.__acceptable_keys_list = ['_mode', '_hyperparameters']
-        
-        try:
-            if(len(kwargs) > 0):
-                
-                [self.__setattr__(key, kwargs.get(key)) for key in self.__acceptable_keys_list]
-            
-            #if self._mode not in self._model_list:
-                
-                #raise ValueError("Unrecognized imputation model! Default mean imputation will be used.")
-        
-        except ValueError as valerr:
-            
-            print(valerr)
-            self._hyperparameters  = {} 
-            self._mode             = 'mean'
-        
-        # Set imputation model object
-        
-        self.set_model()
-        self.set_hyperparameters()
-        
-        
-    def set_model(self):
-        """
-        Creates an imputation model object and assigns it to the "model" attribute.
-        
-        """
-        
-        if self._mode in ['mean','median','most_frequent']:
-            
-            self.model   = preprocessing.Imputer(strategy=self._mode)
-        
-        else:    
-            self.collect_Rpackage_imputation_()
-            
-            r_verbose_library = 'library(' + self.package_dict[self._mode] + ')'
-            
-            # invoke relevant R library
-            r(r_verbose_library)
-            
-            # Create an imputation object, fill it with some toy data
-            _r_init_commands = {'missForest': 'missForest(data.frame(Data = matrix(c(2, 4, 4, 1, 5, 7))))', 
-                                'MICE': 'mice(data = data.frame(Data = matrix(c(2, 4, NaN, 1, 5, 7), nrow=3, ncol=2)))', 
-                                'EMB': 'amelia(data.frame(Data = matrix(c(2, 4, NaN, 1, 5, 7))), m=5, parallel = "multicore", noms = "Species")',
-                                'matrix_completion': 'softImpute(matrix(rnorm(200*50),200,50)%*%matrix(rnorm(50*100),50,100)+matrix(rnorm(200*100),200,100)/5,rank=2,lambda=0)'}
+    @staticmethod
+    def patterns(mask):
+        patterns, ids = np.unique(mask, axis=0, return_inverse=True)
+        for i, p in enumerate(patterns):
+            if p.any():
+                yield p, ids.ravel() == i
 
-            r('if (!sink.number()) { sink(file="sinkr.txt")}')  # shut up missForest
+    def fit(self, X, y=None):
+        X, mask = _arrays(X)
+        self.mean_ = np.nansum(X, 0) / np.maximum(1, (~mask).sum(0))
+        centered = np.where(mask, 0.0, X - self.mean_)
+        ridge = np.eye(X.shape[1]) * 1e-6
+        self.cov_ = centered.T @ centered / len(X) + ridge
+        for _ in range(self.max_iter if mask.any() else 0):
+            filled, extra = self._expect(X, mask)
+            m = filled.mean(0)
+            centered = filled - m
+            cov = (centered.T @ centered + extra) / len(X) + ridge
+            done = np.allclose(m, self.mean_) and np.allclose(cov, self.cov_)
+            self.mean_, self.cov_ = m, cov
+            if done:
+                break
+        return self
 
-            r('model <-' + _r_init_commands[self._mode])
-            
-            self.model   = r.model
-            
-    
-    def set_hyperparameters(self):
-        """
-        Set the imputation model hyper-parameters.
-        
-        """  
-        
-        hyper_dict   = {'mean': [], 'median': [], 'most_frequent': [], 
-                        'MICE': ['Number of Multiple Imputations'], 'missForest': ['Number of Trees'],
-                        'EMB': ['Number of Multiple Imputations'], 'matrix_completion': ['Max Rank', 'Lambda']}
-        
-        _hyp__input  = (self.kwargs.__contains__('_hyperparameters')) # Hyperparameters input FLAG
-        
-        default_dict = {'MICE': {'Number of Multiple Imputations': 5},
-                        'missForest': {'Number of Trees': 100},
-                        'EMB': {'Number of Multiple Imputations': 5},
-                        'matrix_completion': {'Max Rank': 2, 'Lambda': 0}}
-        
-        missing_hyp     = []
-        missing_flg     = False
-        self.hyper_dict = hyper_dict 
-        
-        # cleanup inputs by deleting wrongly provided hyperparameters
-        
-        if _hyp__input:
-            
-            hyper_keys = list(self._hyperparameters.keys())
-            
-            # clean wrong inputs
-            
-            for u in range(len(hyper_keys)):
-                
-                if hyper_keys[u] not in hyper_dict[self._mode]:
-                    self._hyperparameters.pop(hyper_keys[u], None)
-            
-            for u in range(len(hyper_dict[self._mode])):
-                
-                if hyper_dict[self._mode][u] not in hyper_keys:
-                    missing_hyp.append(hyper_dict[self._mode][u])
-                    missing_flg = True
-        else:
-            missing_hyp = hyper_dict[self._mode]
-            missing_flg = True
-            
-        # set defaults if no input provided
-        
-        if self._mode in ['mean','median','most_frequent']:
-            self._hyperparameters  = {}
-            
-        elif missing_flg:
-            
-            # create an empty hyperparameters dictionary 
-            self._hyperparameters = dict.fromkeys(hyper_dict[self._mode])
-            
-            for v in range(len(missing_hyp)):
-                self._hyperparameters[missing_hyp[v]] = default_dict[self._mode][missing_hyp[v]]
-            
-    def collect_Rpackage_imputation_(self):
-        """
-        Creates an R wrapper for imputation alorithms (MICE, EMB, missForest, matrix_completion). 
-        Searches the R packages required, installs them, and assign a model instance in an R object to
-        "model" attribute.
-        
-        """  
-        r_verbose    = 'require("' + self.package_dict[self._mode] + '")'
-    
-        if (r(r_verbose)==0): # Check whether the grf package is installed, if not, install it.
-            
-            # import R's utility package
-            utils    = rpackages.importr('utils')
-            
-            # select a CRAN mirror for R packages
-            utils.chooseCRANmirror(ind=1)
-            utils.install_packages(self.package_dict[self._mode])
-            
-    def get_r_command(self, r_names_dict):
-        """
-        Build the syntax for the imputation R command to execute in the R object.
-        
-        :r_names_dict: names of R variables.
-        """  
-        if self._mode == 'MICE':
-            
-            [rpy2.robjects.r.assign(r_names_dict['MICE'][indx], self._hyperparameters[indx]) for indx in self.hyper_dict['MICE']] 
-            r_command =  'X <- as.matrix(complete(mice(data = X,  m=' + r_names_dict['MICE']['Number of Multiple Imputations'] + ')))'
-        
-        elif self._mode == 'missForest':
-            
-            [rpy2.robjects.r.assign(r_names_dict['missForest'][indx], self._hyperparameters[indx]) for indx in self.hyper_dict['missForest']] 
-            r_command =  'X <- missForest(X, ntree=' + r_names_dict['missForest']['Number of Trees'] + ')$ximp'
-         
-        elif self._mode == 'matrix_completion':
-            
-            [rpy2.robjects.r.assign(r_names_dict['matrix_completion'][indx], self._hyperparameters[indx]) for indx in self.hyper_dict['matrix_completion']] 
-            r_command =  'X <- complete(X,softImpute(X, rank.max = ' + r_names_dict['matrix_completion']['Max Rank'] + ', lambda =' + r_names_dict['matrix_completion']['Lambda'] + '))'
-        
-        elif self._mode == 'EMB':
-            
-            [rpy2.robjects.r.assign(r_names_dict['EMB'][indx], self._hyperparameters[indx]) for indx in self.hyper_dict['EMB']] 
-            r_command =  'X <- amelia(X, m=' + r_names_dict['EMB']['Number of Multiple Imputations'] + ')'
-            
-        return r_command        
-        
-    def fit(self, X):
-        """
-        Impute missing data using the current instance of the imputation model. 
-        
-        :X: Input features with missing data.
-        """  
-        
-        X = np.array(X)
-        
-        # export the data into the r object
-        if self._mode in ['mean','median','most_frequent']:
-            
-            X = self.model.fit_transform(X)
-        
-        else:
-            
-            r_names_dict = {'MICE': {'Number of Multiple Imputations': 'mi'}, 'missForest': {'Number of Trees': 'num_trees'},
-                            'EMB': {'Number of Multiple Imputations': 'mi'}, 'matrix_completion': {'Max Rank': 'rank', 'Lambda':'lambda'}}
-            
-            rpy2.robjects.r.assign('X', X)
-            r_command    = self.get_r_command(r_names_dict)
-
-            self.init_r_sytem()
-            
-            r(r_command)
-            X            = r.X
-        
-        return X
-
-    def init_r_sytem(self):
-
-        if not self.is_init_r_system:
-            self.collect_Rpackage_imputation_()
-            self.is_init_r_system = True
+    def transform(self, X):
+        return self._expect(*_arrays(X))[0]
 
 
-class MICE:
-    """ Multiple imputation via chained equations model."""
-    
-    
-    def __init__(self, num_impute=1): 
+class matrix_completion(TransformerMixin, BaseEstimator):
+    """Soft-thresholded low rank reconstruction with fixed training loadings."""
 
-        self.model_type    = 'imputer'
-        self.name          = 'MICE'
-        self.MI            = bool(num_impute > 1)
-        self.num_impute    = num_impute
-        self.model         = baseImputer(_mode=self.name, 
-                                         _hyperparameters={'Number of Multiple Imputations': self.num_impute})
-        
-    def fit_transform(self, X):
-        
-        return self.model.fit(X)
-        
-    def get_hyperparameter_space(self):
-            
-        hyp_               = [{'name': 'MICE.numimpute', 
-                               'type': 'discrete', 'domain': tuple(range(1,10)), 
-                               'dimensionality': 1}]
-        
-        return hyp_         
+    name = "matrix_completion"
+    model_type = "imputer"
 
+    def __init__(self, Max_rank=2, Lambda=0.0):
+        self.Max_rank = Max_rank
+        self.Lambda = Lambda
 
+    def fit(self, X, y=None):
+        X, mask = _arrays(X)
+        self.mean_ = np.nansum(X, 0) / np.maximum(1, (~mask).sum(0))
+        centered = X - self.mean_
+        A = np.where(mask, 0.0, centered)
+        for _ in range(30):
+            u, s, v = np.linalg.svd(A, full_matrices=False)
+            k = min(len(s), self.Max_rank)
+            shrunk = np.maximum(s[:k] - self.Lambda, 0.0)
+            self.basis_ = v[:k]
+            completed = ((u[:, :k] * shrunk) @ self.basis_)[mask]
+            if np.allclose(A[mask], completed, atol=1e-5):
+                break
+            A[mask] = completed
+        return self
 
-class missForest:
-    """ missForest imputation algorithm."""
-    
-    
-    def __init__(self, num_trees=50): 
-        
-        self.model_type    = 'imputer'
-        self.name          = 'missForest'
-        self.MI            = False
-        self.num_trees     = num_trees
-        self.model         = baseImputer(_mode=self.name, 
-                                         _hyperparameters={'Number of Trees': self.num_trees})
-        
-    def fit_transform(self, X):
-        
-        return self.model.fit(X)
-        
-    def get_hyperparameter_space(self):
-            
-        hyp_               = [{'name': 'missForest.ntrees', 
-                               'type': 'discrete', 'domain': tuple(range(10,1000)), 
-                               'dimensionality': 1}]
-        
-        return hyp_ 
+    def transform(self, X):
+        X, mask = _arrays(X)
+        out = X.copy()
+        for missing, rows in EM.patterns(mask):
+            observed = ~missing
+            B = self.basis_[:, observed]
+            coef = np.linalg.solve(B @ B.T + (self.Lambda + 1e-6) * np.eye(len(B)), B)
+            out[np.ix_(rows, missing)] = (
+                self.mean_[missing]
+                + (X[np.ix_(rows, observed)] - self.mean_[observed])
+                @ coef.T
+                @ self.basis_[:, missing]
+            )
+        return out
 
 
+class MICE(TransformerMixin, BaseEstimator):
+    name = "MICE"
+    model_type = "imputer"
 
-class EMB:
-    """ Bootsrapped EM imputation algorithm."""
-    
-    
-    def __init__(self, num_impute=1): 
-        
-        self.model_type    = 'imputer'
-        self.name          = 'EMB'
-        self.MI            = bool(num_impute > 1)
-        self.num_impute    = num_impute
-        self.model         = baseImputer(_mode=self.name, 
-                                         _hyperparameters={'Number of Multiple Imputations': self.num_impute})
-        
-    def fit_transform(self, X):
-        
-        return self.model.fit(X)
-        
-    def get_hyperparameter_space(self):
-            
-        hyp_               = [{'name': 'EMB.numimpute', 
-                               'type': 'discrete', 'domain': tuple(range(1,10)), 
-                               'dimensionality': 1}]
-        
-        return hyp_ 
+    def __init__(self, num_impute=1, random_state=0):
+        self.num_impute = num_impute
+        self.random_state = random_state
 
+    def fit(self, X, y=None):
+        self.chains_ = [
+            IterativeImputer(
+                sample_posterior=True,
+                max_iter=5,
+                skip_complete=True,
+                keep_empty_features=True,
+                random_state=self.random_state + i,
+            ).fit(X)
+            for i in range(self.num_impute)
+        ]
+        for chain in self.chains_:
+            chain.sample_posterior = False
+        return self
 
-class matrix_completion:
-    """ Matrix completion imputation algorithm."""
-    
-    
-    def __init__(self, Max_rank=2, Lambda=0): 
-        
-        self.model_type    = 'imputer'
-        self.name          = 'matrix_completion'
-        self.MI            = False
-        self.Lambda        = Lambda
-        self.Max_rank      = Max_rank
-        self.model         = baseImputer(_mode=self.name, 
-                                         _hyperparameters={'Max Rank': self.Max_rank, 'Lambda': self.Lambda})
-        
-        
-    def fit_transform(self, X):
-        
-        return self.model.fit(X)
-        
-    def get_hyperparameter_space(self):
-            
-        hyp_               = [{'name': 'mcompletion.maxrank', 
-                               'type': 'discrete', 'domain': tuple(range(2,10)), 
-                               'dimensionality': 1}, {'name': 'Lambda', 
-                               'type': 'discrete', 'domain': tuple(range(0,5)), 
-                               'dimensionality': 1}]
-        
-        return hyp_ 
+    def transform(self, X):
+        # Pool posterior means at inference, independent of row order and batch size.
+        predictions = []
+        for chain in self.chains_:
+            predictions.append(chain.transform(X))
+        return np.mean(predictions, axis=0)
 
 
+class missForest(TransformerMixin, BaseEstimator):
+    
+    name = "missForest"
+    model_type = "imputer"
 
-class mean:
-    """ Mean imputation algorithm."""
-    
-    
-    def __init__(self): 
-        
-        self.model_type    = 'imputer'
-        self.name          = 'mean'
-        self.MI            = False
-        self.model         = baseImputer(_mode=self.name)
-        
-    def fit_transform(self, X):
-        
-        return self.model.fit(X)
-        
-    def get_hyperparameter_space(self):
-            
-        hyp_               = []
-        
-        return hyp_
-    
+    def __init__(self, num_trees=50, max_depth=None, random_state=0, categorical=(), max_iter=10):
+        self.num_trees = num_trees
+        self.max_depth = max_depth
+        self.random_state = random_state
+        self.categorical = categorical
+        self.max_iter = max_iter
 
-class median:
-    """ Median imputation algorithm."""
-    
-    
-    def __init__(self): 
-        
-        self.model_type    = 'imputer'
-        self.name          = 'median'
-        self.MI            = False
-        self.model         = baseImputer(_mode=self.name)
-        
-    def fit_transform(self, X):
-        
-        return self.model.fit(X)
-        
-    def get_hyperparameter_space(self):
-            
-        hyp_               = []
-        
-        return hyp_     
-    
-    
-class most_frequent:
-    """ Most frequent imputation algorithm."""
-    
-    
-    def __init__(self): 
-        
-        self.model_type    = 'imputer'
-        self.name          = 'most_frequent'
-        self.MI            = False
-        self.model         = baseImputer(_mode=self.name)
-        
-    def fit_transform(self, X):
-        
-        return self.model.fit(X)
-        
-    def get_hyperparameter_space(self):
-            
-        hyp_               = []
-        
-        return hyp_         
+    def fit(self, X, y=None):
+        X, mask = _arrays(X)
+        categorical = np.isin(np.arange(X.shape[1]), self.categorical)
+        self.initial_ = np.nansum(X, axis=0) / np.maximum(1, (~mask).sum(axis=0))
+        for j in np.flatnonzero(categorical):
+            levels, counts = np.unique(X[~mask[:, j], j], return_counts=True)
+            if len(levels):
+                self.initial_[j] = levels[counts.argmax()]
+        A = np.where(mask, self.initial_, X)
+        self.updates_ = []
+        order = [j for j in np.argsort(mask.sum(0)) if mask[:, j].any() and not mask[:, j].all()]
+        if not order or X.shape[1] == 1:
+            return self
+        prev = np.array([np.inf, np.inf])
+        for iteration in range(self.max_iter):
+            before = A.copy()
+            updates = []
+            for j in order:
+                rows = mask[:, j]
+                B = np.delete(A, j, axis=1)
+                estimator = RandomForestClassifier if categorical[j] else RandomForestRegressor
+                model = estimator(
+                    n_estimators=self.num_trees,
+                    max_depth=self.max_depth,
+                    n_jobs=1,
+                    random_state=self.random_state + iteration * X.shape[1] + int(j),
+                )
+                model.fit(B[~rows], X[~rows, j])
+                A[rows, j] = model.predict(B[rows])
+                updates.append((j, model))
+            change = np.array(
+                [
+                    np.sum((A[:, ~categorical] - before[:, ~categorical]) ** 2)
+                    / max(1e-12, np.sum(A[:, ~categorical] ** 2)),
+                    np.sum(A[:, categorical] != before[:, categorical])
+                    / max(1, mask[:, categorical].sum()),
+                ]
+            )
+            if np.all(change >= prev):
+                break
+            self.updates_.extend(updates)
+            if not change.any():
+                break
+            prev = change
+        return self
 
+    def transform(self, X):
+        X, mask = _arrays(X)
+        A = np.where(mask, self.initial_, X)
+        for j, model in self.updates_:
+            rows = mask[:, j]
+            if rows.any():
+                A[rows, j] = model.predict(np.delete(A[rows], j, axis=1))
+        return A
+
+
+class EMB(EM):
+    name = "EMB"
+    model_type = "imputer"
+
+    def __init__(self, num_impute=1):
+        self.num_impute = num_impute
+
+    def fit(self, X, y=None):
+        rng = np.random.default_rng(0)
+        self.models_ = [
+            EM().fit(np.asarray(X)[rng.integers(len(X), size=len(X))])
+            for _ in range(self.num_impute)
+        ]
+        return self
+
+    def transform(self, X):
+        return np.mean([model.transform(X) for model in self.models_], axis=0)
+
+
+class mean(SimpleImputer):
+    name = "mean"
+    model_type = "imputer"
+
+    def __init__(self):
+        super().__init__(strategy=self.name, keep_empty_features=True)
+
+
+class median(mean):
+    name = "median"
+
+
+class most_frequent(mean):
+    name = "most_frequent"
+
+
+def make_imputer(name, options, seed, categorical=()):
+    if name == "none":
+        return None
+    if name == "matrix_completion":
+        return matrix_completion(options["rank"], options["shrinkage"])
+    if name == "missforest":
+        return missForest(
+            options["n_estimators"], options["max_depth"], seed, categorical=categorical
+        )
+    if name == "em":
+        return EM(**options)
+    if name == "mice":
+        return MICE(random_state=seed, **options)
+    return SimpleImputer(strategy=name, keep_empty_features=True)

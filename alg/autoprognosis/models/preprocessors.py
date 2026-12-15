@@ -20,13 +20,7 @@ from sklearn.feature_selection import SelectKBest, chi2, VarianceThreshold
 from sklearn.decomposition import PCA
 from sklearn.cluster import FeatureAgglomeration
 
-from rpy2.robjects import r
-import rpy2.robjects.numpy2ri
-import rpy2.robjects.packages as rpackages
-rpy2.robjects.numpy2ri.activate()
 
-import warnings
-warnings.filterwarnings("ignore")
 
 
 
@@ -38,6 +32,9 @@ class basePreprocessors:
         
         self.model_type    = 'preprocessor'
         
+    def transform(self, X):
+        return self.model.transform(X)
+
     def fit_transform(self, X, Y=None):
         
         if Y is None:

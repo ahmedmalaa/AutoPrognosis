@@ -10,20 +10,14 @@ import numpy as np
 from sklearn.ensemble import RandomForestClassifier, AdaBoostClassifier, GradientBoostingClassifier, BaggingClassifier
 from sklearn.naive_bayes import GaussianNB, BernoulliNB, MultinomialNB
 from sklearn.discriminant_analysis import QuadraticDiscriminantAnalysis, LinearDiscriminantAnalysis
-from xgboost import XGBClassifier
+
 from sklearn.neural_network import MLPClassifier
 from sklearn.neighbors import KNeighborsClassifier
 from sklearn.svm import SVC, LinearSVC
 from sklearn.tree import DecisionTreeClassifier
 from sklearn.linear_model import Perceptron, LogisticRegression
 
-from rpy2.robjects import r
-import rpy2.robjects.numpy2ri
-import rpy2.robjects.packages as rpackages
-rpy2.robjects.numpy2ri.activate()
 
-import warnings
-warnings.filterwarnings("ignore")
 
 
 logger = logging.getLogger()
@@ -51,10 +45,7 @@ class baseClassifier:
 
         logging.info(' fit::clf {} {}'.format(X.shape, list(set(np.ravel(Y)))))
 
-        if self.name in [
-                'MultinomialNaiveBayes',
-                'GaussianNaiveBayes',
-                'BernoullinNaiveBayes']:
+        if isinstance(self.model, MultinomialNB):
 
             self.model.fit(np.abs(X), Y)
 
@@ -64,6 +55,8 @@ class baseClassifier:
 
     def predict(self,X): 
 
+        if isinstance(self.model, MultinomialNB):
+            X = np.abs(X)
         if self.is_pred_proba:
             # preds_ = self.model.predict_proba(X)[:,1]
             preds_ = self.model.predict_proba(X)
@@ -177,6 +170,7 @@ class XGboost(baseClassifier):
         self.max_depth     = max_depth
         self.name          = 'XGBoost'
         self.is_pred_proba = True
+        from xgboost import XGBClassifier
         self.model         = XGBClassifier(n_estimators=self.n_estimators,
                                            learning_rate=self.learning_rate,max_depth=self.max_depth)
         
@@ -269,7 +263,7 @@ class Bagging(baseClassifier):
             n_estimators=self.n_estimators,
             max_features=self.max_features,
             max_samples=self.max_samples,
-            base_estimator=self.base_estimator
+            estimator=self.base_estimator
         )
         
         self.explained     = "*Bootstrap aggregating, also called bagging, is a machine learning ensemble meta-algorithm designed to improve the stability and accuracy of machine learning algorithms used in statistical classification and regression. It also reduces variance and helps to avoid overfitting. Although it is usually applied to decision tree methods, it can be used with any type of method. Bagging is a special case of the model averaging approach.*"

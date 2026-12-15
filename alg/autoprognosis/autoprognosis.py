@@ -1,4 +1,20 @@
-import model
+if __name__ == "autoprognosis":
+    from pathlib import Path
+    __path__ = [str(Path(__file__).resolve().parent)]
+    __package__ = __name__
+    from .search import AutoPrognosisClassifier
+    from .pipelines.risk import RiskPipeline
+    from .space import PipelineConfig, SPACE
+    from .meta import MetaPrior, meta_features
+    from .explain import Condition, RuleInterpreter
+    from .temporal import TemporalClassifier
+    from .model import AutoPrognosis_Classifier
+
+if __name__ == "__main__":
+    import sys
+    from pathlib import Path
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+    from autoprognosis import model
 import argparse
 import numpy as np
 import json
@@ -6,9 +22,10 @@ import pandas as pd
 import os
 import pickle
 import time
-import initpath_ap
-initpath_ap.init_sys_path()
-import utilmlab
+if __name__ == "__main__":
+    import initpath_ap
+    initpath_ap.init_sys_path()
+    import utilmlab
 
 
 def init_arg():
@@ -21,7 +38,7 @@ def init_arg():
         help="maximum number of samples")
     parser.add_argument(
         "--nstage",
-        default=1,
+        default=0,
         type=int,
         help=""
         "size of pipeline: 0: auto (selects imputation when missing data is detected)"
@@ -29,6 +46,8 @@ def init_arg():
         "2: feature processesing + clf, "
         "3: imputers + feature processors and clf")
     parser.add_argument("--dataset")
+    parser.add_argument("--prior", help="benchmark or path to a JSON prior")
+    parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("-i", help='input data in csv format')
     parser.add_argument(
         "--target",
@@ -53,7 +72,7 @@ def init_arg():
     parser.add_argument("--usegain", default=0, type=int)
     parser.add_argument(
         "--it",
-        default=20,
+        default=5,
         type=int,
         help='number of iterations')
     parser.add_argument(
@@ -70,72 +89,56 @@ def init_arg():
         help="number of cross validation folds")
     parser.add_argument(
         "--acquisitiontype",
-        default='LCB',
-        help="[LCB, MPI, EI], LCB is prefered but generates warnings")
+        default='UCB',
+        help="UCB, MPI, EI or the historical LCB alias")
     return parser.parse_args()
 
 
-def impute_gain(x, odir):
-    python_exe = 'python3'
-    script = '{}/gain/gain.py'.format(utilmlab.get_proj_dir())
-    fn_i = '{}/xmissing.csv.gz'.format(odir)
-    fn_o = '{}/ximputed.csv'.format(odir)
-    x.to_csv(fn_i, compression='gzip', index=False)
-    if os.path.isfile(fn_o):
-        os.remove(fn_o) 
-    utilmlab.exe_cmd(
-        logger,
-        '{} {} -i {} -o {} --testall 1'.format(
-            python_exe,
-            script,
-            fn_i,
-            fn_o))
-    return pd.read_csv(fn_o)
-
-
 if __name__ == '__main__':
-    version = '0.40'
-    args = init_arg()
-    nCV = args.cv
+    
+    version  = '0.5.0'
+    args     = init_arg()
+    nCV      = args.cv
+    
     model.set_xtr_arg(args.xtr)
-    niter = args.it
-    nsample = args.n
-    use_gain = args.usegain
-    odir = args.o if args.o is not None else '.'
-    fn_json = '{}/result.json'.format(odir)
-    fn_report_json = '{}/report.json'.format(odir)
-    fn_model = args.model
+    
+    niter            = args.it
+    nsample          = args.n
+    use_gain         = args.usegain
+    odir             = args.o if args.o is not None else '.'
+    fn_json          = '{}/result.json'.format(odir)
+    fn_report_json   = '{}/report.json'.format(odir)
+    fn_model         = args.model
     acquisition_type = args.acquisitiontype
 
-    sep = args.separator
+    sep     = args.separator
     verbose = args.verbose
 
     if not os.path.isdir(odir):
-        print("error: output directory \"{}\" does not exist".format(odir))
-        assert 0
+        os.makedirs(odir, exist_ok=True)
 
     logger = utilmlab.init_logger(
         odir,
         'log_ap.txt',
         use_show=True if args.verbose else False)
 
-    model.logger = logger
-    metric = args.metric
-    ds = args.dataset
-    is_ensemble = args.ensemble
+    model.logger  = logger
+    metric        = args.metric
+    ds            = args.dataset
+    is_ensemble   = args.ensemble
     ensemble_size = args.ensemblesize
 
     # hack: space marker: some tools cannot deal with spaces with are part of
     # the name
     ds = ds.replace('@', ' ') if ds is not None else ds
     
-    nmax_model = args.nstage
+    nmax_model       = args.nstage
     model.nmax_model = nmax_model
-    fn_i = args.i
-    label = args.target
-    p_miss = args.pmiss
+    fn_i             = args.i
+    label            = args.target
+    p_miss           = args.pmiss
 
-    logger.info('autoprognosis version'.format(version))
+    logger.info('autoprognosis version {}'.format(version))
     logger.info('ds:{} stages:{} n:{} metric:{} pmiss:{} it:{} '
                 'model:{} aqt:{}'.format(
                     ds, nmax_model, nsample,
@@ -158,7 +161,7 @@ if __name__ == '__main__':
         assert label in features
         features.remove(label)
         assert len(df)
-        assert len(features) > 1
+        assert len(features) >= 1
         X_ = df[features]
         Y_ = df[label]
 
@@ -187,59 +190,25 @@ if __name__ == '__main__':
         nnan_x/np.prod(X_.shape)))
 
     if nnan_x and use_gain:
-        X_ = impute_gain(X_, odir)
-        nnan_x = utilmlab.df_get_num_na(X_)
+        raise ValueError("GAIN is not bundled. Use the built-in fold-local imputers instead.")
         logger.info('nan (after gain):{}'.format(nnan_x))
-
-    # if nnan_x and 0 < nmax_model and nmax_model < 3:
-    #     X_ = X_.fillna(X_.mean())
-    #     logger.critical(
-    #         'warning: nan (missing values) detected and no'
-    #         'imputation selecting, using mean imputation:{}'.format(nnan_x))
-    #     time.sleep(2)
-    #     nnan_x = utilmlab.df_get_num_na(X_)
-    #     assert nnan_x == 0
 
     exe_time_start = time.time()
 
     AP_mdl = model.AutoPrognosis_Classifier(
         CV=nCV,
         num_iter=niter,
-        kernel_freq=100,
+        kernel_freq=1,
+        prior=args.prior,
+        random_state=args.seed,
         ensemble=is_ensemble,
         ensemble_size=ensemble_size,
-        Gibbs_iter=100,
-        burn_in=50,
-        num_components=3,
+        Gibbs_iter=8,
+        burn_in=3,
+        num_components=None,
         metric=metric,
         isnan=True if utilmlab.df_get_num_na(X_) else False,
         acquisition_type=acquisition_type)
-
-    if False:
-        logger.info('+ap:evaluate_clf')
-        Output, d = model.evaluate_clf(
-            X_,
-            Y_,
-            AP_mdl,
-            n_folds=nCV,
-            visualize=True)
-        logger.info('-ap:evaluate_clf')
-        logger.info('+')
-        for idx, el in enumerate(AP_mdl.scores_):
-            logger.info('{} {:0.3f} {}'.format(
-                idx, float(el), AP_mdl.eva_prop_[idx]))
-        eva_prop_lst = sorted(
-            AP_mdl.eva_prop_, key=lambda el: el[metric], reverse=True)
-        logger.info(' -')
-        for idx, el in enumerate(eva_prop_lst):
-            logger.info('{} {}'.format(idx, el))
-        logger.info('-')
-
-        fn_result_clf = '{}/result_clf.json'.format(odir)
-        with open(fn_result_clf, "w") as fp:
-            json.dump({'result_clf': eva_prop_lst}, fp)
-
-    assert is_ensemble == True
 
     Output, Output_ens, score_d, last_model_fitted, eva_prop_lst \
         = model.evaluate_ens(
@@ -249,7 +218,8 @@ if __name__ == '__main__':
             n_folds=nCV,
             visualize=False)
 
-    AP_mdl = last_model_fitted
+    # Refit on all rows after the outer validation before exporting the fitted estimator.
+    AP_mdl.fit(X_, Y_)
 
     if verbose:
         logger.info(' - Scores')
@@ -272,7 +242,7 @@ if __name__ == '__main__':
         json.dump(score_d, fp)
 
     report_d = AP_mdl.APReport()
-    report_d['classes'] = list(set(Y_))
+    report_d['classes'] = AP_mdl.classes_.tolist()
     report_d['features'] = list(X_.columns)
     report_d['samples'] = len(Y_)
 

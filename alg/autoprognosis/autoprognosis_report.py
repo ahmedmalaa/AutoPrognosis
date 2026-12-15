@@ -73,6 +73,7 @@ def generate_report(
         eva_lst_all, key=lambda el: el[1][opt_metric], reverse=True)
     clf_hyper_d = defaultdict(list)
     for el in lst:
+        model_par = el[1]["name"]
         ky = 'hyperparameter_properties'
         if ky in el[1].keys():
             hyper_par = el[1][ky]
@@ -95,9 +96,11 @@ def generate_report(
         # logger.info('{}'.format(el))
         aucroc_lst = list()
         aucprc_lst = list()
+        objective = []
         for el1 in clf_hyper_d[el]:
             if 'initial' in el1[1]['name']:
                 continue
+            objective.append(el1[1][opt_metric])
             aucprc_lst.append(el1[1]['aucprc'])
             aucroc_lst.append(el1[1]['aucroc'])
         # logger.info('{:50s} {} {:0.3f} {:0.3f}'.format(el, len(aucroc_lst), np.mean(aucroc_lst), np.mean(aucprc_lst)))
@@ -105,9 +108,9 @@ def generate_report(
             el,
             len(aucroc_lst),
             np.mean(aucroc_lst),
-            np.mean(aucprc_lst)))
+            np.mean(aucprc_lst), np.mean(objective)))
 
-    sort_ky_num = 2 if opt_metric == 'aucroc' else 3
+    sort_ky_num = 4
     
     clf_lst = sorted(
         clf_lst, key=lambda el: el[sort_ky_num], reverse=True)

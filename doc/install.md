@@ -1,63 +1,23 @@
-# Installation instructions
+# Installation and command line interface
 
-The required dependencies work with python3.6 or python3.7.
-In addition to this it depends upon R packages
-which are only available for recent versions of R. Some algorithms
-require tensorflow, ideally with GPU acceleration.
+Please run these commands in the repository root. (We ran the examples in this repo under Python 3.12.) 
 
-
-## Anaconda (Windows, Linux, ...)
-
-Depends upon the Anaconda Distribution (https://www.anaconda.com)
-
-```
-   # if you do not have python3.6 or python 3.7 create an environment with the required version of python
-
-conda create -n python36env python=3.6  # install and create an python3.6 environment
-conda activate python36env              # use source for linux like environments, for example 'source ~/anaconda3/bin/activate python36env'
-
-   # install packages:
-   
-conda install  r-essentials r-base
-
-conda install pandas scipy pivottablejs rpy2 matplotlib tqdm requests jupyter seaborn
-pip install sklearn gpyopt xgboost sets
-
+```sh
+python3.12 -m venv .venv
+. .venv/bin/activate
+python -m pip install -U pip
+python -m pip install -e '.[full,test]'
+python -m pytest -q
 ```
 
+## Handling CSV file
 
-- install tensorflow (optional)
+Please use the column name in the input header for `--target`. We treat every other column as a feature. We do not check for things like label leakage automatically so make sure you remove patient IDs, future measurements, etc.
 
+```sh
+python alg/autoprognosis/autoprognosis.py -i train.csv --target outcome \
+  -o run --prior benchmark --cv 3 --it 3 --seed 18 --model run/model.pkl
+python alg/autoprognosis/autoprognosis_report.py -i run
+python alg/autoprognosis/autoprognosis_predict.py -i test.csv --target outcome \
+  --model run/model.pkl -o run/probabilities.csv --evaluate run/evaluation.json
 ```
-conda install tensorflowXXX keras
-```
-
-## Linux
-
-It is known to work and tested with Ubuntu vs 18.04, R vs 3.5.1,
-python3.6 and tensorflow (1.4.1 and higher)
-
-- install the R packages with the following steps:
-
-```
-R  # opens R
-source("cfg/install_packages.r") # run script and answer the questions, this will install the R packages.
-```
-
-
-- install the python dependencies with the following steps:
-
-```
-pip3 install -r cfg/requirements.txt
-```
-
-- install tensorflow
-
-choose your version of tensorflow (CPU/GPU) and install with:
-
-```
-
-pip3 install tensorflowXXX keras
-
-```
-

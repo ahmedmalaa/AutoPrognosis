@@ -1,0 +1,160 @@
+{
+  "dataset": "UCI 336",
+  "sha256": "0eeea8d17f5ad8792d854999d6ddf1602ec4e116616f6ccdfdaef0ba8109e694",
+  "training_rows": 240,
+  "explanation_rows": 80,
+  "test_rows": 80,
+  "sources": 250,
+  "tested_pipelines": 10,
+  "failed_pipelines": 0,
+  "best_config": {
+    "imputer": "median",
+    "preprocessor": "none",
+    "predictor": "logistic",
+    "calibrator": "none",
+    "params": {}
+  },
+  "ensemble": [
+    {
+      "pipeline": {
+        "imputer": "median",
+        "preprocessor": "none",
+        "predictor": "logistic",
+        "calibrator": "none",
+        "params": {}
+      },
+      "weight": 0.21575061525840852
+    },
+    {
+      "pipeline": {
+        "imputer": "mean",
+        "preprocessor": "none",
+        "predictor": "xgboost",
+        "calibrator": "none",
+        "params": {}
+      },
+      "weight": 0.21493027071369974
+    },
+    {
+      "pipeline": {
+        "imputer": "median",
+        "preprocessor": "none",
+        "predictor": "xgboost",
+        "calibrator": "none",
+        "params": {}
+      },
+      "weight": 0.21082854799015588
+    },
+    {
+      "pipeline": {
+        "imputer": "median",
+        "preprocessor": "none",
+        "predictor": "lightgbm",
+        "calibrator": "none",
+        "params": {}
+      },
+      "weight": 0.18949958982772763
+    },
+    {
+      "pipeline": {
+        "imputer": "most_frequent",
+        "preprocessor": "none",
+        "predictor": "xgboost",
+        "calibrator": "none",
+        "params": {}
+      },
+      "weight": 0.1689909762100082
+    }
+  ],
+  "test_roc_auc": 1.0,
+  "test_log_loss": 0.021274296908605262,
+  "rules": [
+    {
+      "rule": "sugar <= 0.0 AND hemoglobin > 13.0 => low",
+      "stratum": "low",
+      "support": 29,
+      "confidence": 0.9354838709677419,
+      "posterior": 0.9999999999999996,
+      "lift": 2.6634958382877527
+    },
+    {
+      "rule": "hemoglobin > 13.0 AND hypertension == 'no' => low",
+      "stratum": "low",
+      "support": 29,
+      "confidence": 0.9354838709677419,
+      "posterior": 0.9999999999999996,
+      "lift": 2.6634958382877527
+    },
+    {
+      "rule": "hemoglobin > 13.0 AND diabetes == 'no' => low",
+      "stratum": "low",
+      "support": 29,
+      "confidence": 0.9354838709677419,
+      "posterior": 0.9999999999999996,
+      "lift": 2.6634958382877527
+    },
+    {
+      "rule": "serum_creatinine <= 1.2 AND white_cell_count is missing => middle",
+      "stratum": "middle",
+      "support": 8,
+      "confidence": 0.3,
+      "posterior": 0.12322570581812524,
+      "lift": 10.0
+    },
+    {
+      "rule": "albumin <= 0.0 AND red_cell_count is missing => middle",
+      "stratum": "middle",
+      "support": 8,
+      "confidence": 0.3,
+      "posterior": 0.12322570581812524,
+      "lift": 10.0
+    },
+    {
+      "rule": "serum_creatinine <= 1.2 AND red_cell_count is missing => middle",
+      "stratum": "middle",
+      "support": 8,
+      "confidence": 0.3,
+      "posterior": 0.12322570581812524,
+      "lift": 10.0
+    },
+    {
+      "rule": "serum_creatinine > 1.2 => high",
+      "stratum": "high",
+      "support": 36,
+      "confidence": 0.9736842105263158,
+      "posterior": 0.9999999993287754,
+      "lift": 1.6326530612244896
+    },
+    {
+      "rule": "bacteria == 'notpresent' AND serum_creatinine > 1.2 => high",
+      "stratum": "high",
+      "support": 35,
+      "confidence": 0.972972972972973,
+      "posterior": 0.9999999763956985,
+      "lift": 1.6326530612244896
+    },
+    {
+      "rule": "hypertension == 'yes' => high",
+      "stratum": "high",
+      "support": 31,
+      "confidence": 0.9696969696969697,
+      "posterior": 0.9999998564449732,
+      "lift": 1.6326530612244896
+    }
+  ],
+  "rule_fit_fidelity": 0.8875,
+  "test_agreements": 71,
+  "test_fidelity": 0.8875,
+  "test_rows_covered": 77,
+  "first_covered_example": {
+    "test_position": 0,
+    "probability": 0.8929765098681498,
+    "model_band": "high",
+    "rule_band": "middle",
+    "matches": [
+      "serum_creatinine <= 1.2 AND white_cell_count is missing => middle",
+      "albumin <= 0.0 AND red_cell_count is missing => middle",
+      "serum_creatinine <= 1.2 AND red_cell_count is missing => middle"
+    ]
+  }
+}
