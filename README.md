@@ -8,7 +8,7 @@ AutoPrognosis is an AutoML system that optimizes ensembles of ML pipeline config
 
 We also provide a post-hoc associative rule for explaining predictions to clinicians in an interpretable way. You can read about our methodolgy in this [ICML 2018 paper](https://proceedings.mlr.press/v80/alaa18b.html).
 
-![Logo](https://github.com/ahmedmalaa/ap-cleanup/blob/main/figures/AP.png)
+![Logo](https://github.com/ahmedmalaa/AutoPrognosis/blob/master/figures/AP.png)
 
 While AutoPrognosis was originally developed to automate clinical prognostic modeling, it can be used like any AutoML system for general prediction tasks.
 
