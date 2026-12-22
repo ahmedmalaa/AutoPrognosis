@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import warnings
 from importlib.util import find_spec
+from time import monotonic
 
 import numpy as np
 import pandas as pd
@@ -74,7 +75,6 @@ def evaluate(config, X, y, target, groups, splits, k, seed, horizon, cause, cali
 
 
 class AutoPrognosisClassifier(ClassifierMixin, BaseEstimator):
-
     def __init__(
         self,
         *,
@@ -177,7 +177,10 @@ class AutoPrognosisClassifier(ClassifierMixin, BaseEstimator):
         ]
         names = list(dict.fromkeys([n for n in preferred if n in pred] + list(pred)))
         names.sort(key=lambda n: -self.prior_.offsets.get(n, 0.0))
-        choice = lambda domain, default: default if default in domain else domain[0]
+
+        def choice(domain, default):
+            return default if default in domain else domain[0]
+
         candidates = [
             PipelineConfig(choice(imp, "median"), choice(feat, "none"), name, choice(cal, "none"))
             for name in names
@@ -199,11 +202,35 @@ class AutoPrognosisClassifier(ClassifierMixin, BaseEstimator):
                     break
         return candidates[: self.n_initial]
 
-    def fit(self, X, y, *, time=None, groups=None, clinical=None):
-        with threadpool_limits(limits=1):
-            return self._fit(X, y, time, groups, clinical)
+    def fit(
+        self, X, y, *, time=None, groups=None, clinical=None, time_limit=None, memory_limit=None
+    ):
+        """Fit the search, optionally budgeting wall-clock seconds and worker RSS in GB.
 
-    def _fit(self, X, y, time, groups, clinical):
+        Both limits default to None. A timed search can finish with fewer rounds
+        or return a single validated pipeline refitted on all training rows.
+        Check time_limit_reached_ to detect an early stop. If no pipeline was ready,
+        raises TimeoutError. A sampled memory overrun raises MemoryError.
+        The separate time argument is the vector of survival event times.
+        """
+        started = monotonic()
+        # Drop learned state so a failed refit cannot serve predictions from an older fit.
+        for key in tuple(vars(self)):
+            if key.endswith("_"):
+                delattr(self, key)
+        data = (X, y, time, groups, clinical)
+        if time_limit is None and memory_limit is None:
+            with threadpool_limits(limits=1):
+                return self._fit(*data)
+
+        from ._budget import fit_with_limits
+
+        state = fit_with_limits(self, data, time_limit, memory_limit, started)
+        vars(self).update(state)
+        return self
+
+    def _fit(self, X, y, time, groups, clinical, *, deadline=None, checkpoint=None):
+        self.time_limit_reached_ = False
         if self.metric not in METRICS or (self.metric == "c_index" and self.horizon is None):
             raise ValueError("Choose a supported metric for this outcome")
         if (
@@ -293,7 +320,55 @@ class AutoPrognosisClassifier(ClassifierMixin, BaseEstimator):
                     self.configs_.append(config)
                     oof.append(p)
 
-        batch(self._initial(rng), 0)
+        def refit(index):
+            model = RiskPipeline(
+                self.configs_[index],
+                random_state=self.random_state,
+                horizon=self.horizon,
+                cause=self.cause,
+                calibration_cv=self.calibration_cv,
+            )
+            model.classes_ = self.classes_
+            return model._fit(X, y, target, groups)
+
+        # A checkpoint is an ordinary, cross-validated candidate from this search.
+        # Keep only the current winner. Reuse its full-data fit for the final ensemble.
+        incumbent = {}
+
+        def save_winner():
+            index = int(np.argmax([row[self.metric] for row in self.history_]))
+            if index in incumbent:
+                return
+            model = refit(index)
+            incumbent.clear()
+            incumbent[index] = model
+            state = {k: v for k, v in vars(self).items() if k.endswith("_")}
+            state.update(
+                best_index_=index,
+                best_config_=self.configs_[index],
+                best_score_=self.history_[index][self.metric],
+                best_model_=model,
+                ensemble_indices_=np.array([index]),
+                ensemble_score_=self.history_[index][self.metric],
+                models_=[model],
+                weights_=np.ones(1),
+                posterior_weights_=None,
+                oof_proba_=oof[index],
+                time_limit_reached_=True,
+            )
+            checkpoint(state)
+
+        initial = self._initial(rng)
+        if checkpoint is not None:
+            # Secure a usable result before a slow candidate can hold up a whole batch.
+            while initial and not self.history_:
+                batch(initial[:1], 0)
+                initial = initial[1:]
+            if self.history_:
+                save_winner()
+        round_started = monotonic()
+        if initial:
+            batch(initial, 0)
         if not self.history_:
             raise ValueError(f"All initial configurations failed: {self.failures_}")
         if self.prior is None:
@@ -313,8 +388,17 @@ class AutoPrognosisClassifier(ClassifierMixin, BaseEstimator):
             self.decompositions_.append(
                 {f"{STAGES[s]}.{name}": int(j) for (s, name), j in zip(gp.keys, z)}
             )
+            if checkpoint is not None:
+                save_winner()
             if step == self.n_iter:
                 break
+            # Budget for another round and the final refits using the work just measured.
+            if deadline is not None:
+                now = monotonic()
+                if deadline - now <= 2 * (now - round_started):
+                    self.time_limit_reached_ = True
+                    break
+                round_started = now
             selected = gp.propose(
                 self.domains_,
                 tried,
@@ -351,15 +435,7 @@ class AutoPrognosisClassifier(ClassifierMixin, BaseEstimator):
         )
         fitted = {}
         for i in dict.fromkeys([self.best_index_, *ids]):
-            model = RiskPipeline(
-                self.configs_[i],
-                random_state=self.random_state,
-                horizon=self.horizon,
-                cause=self.cause,
-                calibration_cv=self.calibration_cv,
-            )
-            model.classes_ = self.classes_
-            fitted[i] = model._fit(X, y, target, groups)
+            fitted[i] = incumbent[i] if i in incumbent else refit(i)
         self.best_model_ = fitted[self.best_index_]
         self.models_ = [fitted[i] for i in ids]
         if self.failures_:

@@ -23,6 +23,50 @@ python -m pip install -e '.[full]'
 python examples/uci_ckd.py
 ```
 
+## Limiting training time and memory
+
+Pass a wall-clock budget in seconds to `fit`. Both limits are optional. Without
+them the original search runs in the calling process for the configured number of rounds.
+
+```python
+from sklearn.datasets import load_breast_cancer
+from sklearn.model_selection import train_test_split
+from autoprognosis import AutoPrognosisClassifier
+
+X, y = load_breast_cancer(as_frame=True, return_X_y=True)
+X_train, X_test, y_train, y_test = train_test_split(X, y, stratify=y, random_state=18)
+model = AutoPrognosisClassifier(
+    random_state=18, n_jobs=2, n_iter=20,
+    predictors=("logistic", "random_forest", "extra_trees"),
+    preprocessors=("none", "pca"), imputers=("median",), calibrators=("none",),
+)
+try:
+    model.fit(X_train, y_train, time_limit=30, memory_limit=4)
+except (TimeoutError, MemoryError) as error:
+    print(error)
+else:
+    print(model.time_limit_reached_, len(model.history_))
+    print(model.predict_proba(X_test.iloc[:3]))
+```
+
+A timed search first validates a candidate and refits it on all training rows.
+It keeps the best fully refitted candidate as a checkpoint while it searches.
+Before another round it estimates the time needed for the round and final refits.
+When time is short it finishes the ensemble early if possible. If a slow estimator
+uses up the remaining time, the search returns its last completed checkpoint as
+a single pipeline with weight one. In that case `posterior_weights_` is `None`
+and the history describes the saved candidate and its predecessors. Use
+`time_limit_reached_` to tell whether the budget shortened the search.
+
+The time budget includes startup, validation and refitting. A budget too short for
+the first successful validation and refit raises `TimeoutError`. The separate
+`time` argument still supplies event times for survival analysis. A limited fit uses
+an isolated worker so it can interrupt a blocking estimator. Checkpoints are kept
+in a private temporary directory for that fit and removed on return. Allow for
+scheduler, shutdown and model loading overhead. `memory_limit` is the worker's
+sampled resident memory in decimal GB. Exceeding it raises `MemoryError`.
+Sampling can miss brief peaks and excludes the calling process.
+
 ## Clinical example
 
 Let's go through an example of how to use AutoPrognosis on an open-access medical dataset. We use the open [UCI Chronic Kidney Disease dataset](https://archive.ics.uci.edu/dataset/336/chronic+kidney+disease). It has 400 records, 24 input columns and both numerical and categorical values, and the goal is to predict whether the patient has chronic kidney disease. You can run [examples/uci_ckd.py](examples/uci_ckd.py) for the complete example. (To save a summary, run `python examples/uci_ckd.py --output run/ckd.json`.) 
