@@ -203,7 +203,9 @@ class MetaPrior:
     @classmethod
     def load(cls, path="benchmark"):
         if path == "benchmark":
-            path = Path(__file__).with_name("priors") / "benchmark.json"
+            # The scaled prior adds OpenML datasets to the original benchmark cohorts.
+            scaled = cls.load(Path(__file__).with_name("priors") / "scaled.json")
+            return cls([row for row in scaled.records if "openml_id" not in row])
         data = json.loads(Path(path).read_text())
         if data.get("version") != 1 or tuple(data["features"]) != FEATURES:
             raise ValueError("Unsupported meta-prior feature schema")
